@@ -1,0 +1,7 @@
+# 空白 issue 關掉,避免有人把金鑰或填了值的設定貼進沒有提示的空白表單。
+# 安全漏洞請走 Security → Report a vulnerability(見 SECURITY.md),不要開 issue。
+blank_issues_enabled: false
+contact_links:
+  - name: 回報安全漏洞(請不要開公開 issue)
+    url: https://github.com/slc6172/CloudflareSupabaseKnowledgeBase/security/advisories/new
+    about: 漏洞細節只能私下回報;不要附上真實的金鑰或個人資料。

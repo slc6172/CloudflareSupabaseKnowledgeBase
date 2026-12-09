@@ -1,0 +1,12 @@
+{
+  "queries": [
+    { "query": "Kubernetes 的服務怎麼對外開放", "expected": ["Kubernetes 網路入門"] },
+    { "query": "資料庫備份", "expected": ["PostgreSQL 備份與還原", "d0000000-0000-4000-8000-000000000001"] }
+  ],
+  "related": [
+    ["Kubernetes 網路入門", "Kubernetes Ingress 設定"]
+  ],
+  "unrelated": [
+    ["Kubernetes 網路入門", "手沖咖啡筆記"]
+  ]
+}

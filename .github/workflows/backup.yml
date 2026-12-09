@@ -1,0 +1,92 @@
+name: backup
+
+# 加密備份。只有排程與手動觸發:沒有 pull_request / push,密鑰不會暴露給 PR 的程式碼。
+# 這是「唯一」可引用 secrets.BACKUP_DB_URL 的 workflow(test/node/workflow-backup.test.ts 守住)。
+# 頻率:改下面的 cron(workflow 的 cron 讀不到 repo 變數)。目前每週日 18:00 UTC(台灣週一 02:00)。
+on:
+  schedule:
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: 備份 → age 加密 → 上傳 artifact
+    # 沒設定備份(Variables 沒有 BACKUP_AGE_RECIPIENT)時,排程觸發直接略過,不會每週跑一次然後失敗寄通知信;
+    # 手動觸發(workflow_dispatch)一律執行,設定有誤時由 preflight 白話說明缺什麼。
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.BACKUP_AGE_RECIPIENT != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # 縱深防禦:備份是 Actions artifact,公開 repo 的 artifact 任何 GitHub 登入者都能下載(手冊:備份只能設定在私有 repo)。
+      # 在碰任何 secret 之前先確認 repo 是私有的;不是就停下。結果不是 true(含查詢失敗)一律視為不通過。
+      - name: 確認這個 repo 是私有的
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          if [ "$private" != "true" ]; then
+            echo "::error::這個 repo 不是私有的,拒絕備份:加密備份會成為任何 GitHub 使用者都能下載的 artifact。請改在私有 repo 執行,或停用此 workflow。"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 安裝 age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+      - name: 備份時間戳記(UTC)
+        run: echo "BACKUP_STAMP=$(date -u +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
+      # 連線字串(Session pooler、唯讀角色 kb_backup)只放在這一個 step 的 env。
+      # GitHub 託管執行器只有 IPv4,而 Supabase 免費專案的直連(db.<ref>.supabase.co)是 IPv6,所以 secret 要填 pooler 字串(2026-11-22 查證)。
+      # pg_dump 的主版本不能低於伺服器:先問伺服器主版本,再安裝相同主版本的 postgresql-client。
+      - name: 以相同主版本的 pg_dump 備份並加密(明文不落地)
+        env:
+          BACKUP_DB_URL: ${{ secrets.BACKUP_DB_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          bash scripts/backup/preflight.sh
+          version_num="$(psql "$BACKUP_DB_URL" -Atc 'show server_version_num')"
+          major=$((version_num / 10000))
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq "postgresql-client-${major}"
+          export PATH="/usr/lib/postgresql/${major}/bin:${PATH}"
+          mkdir -p backup-out
+          bash scripts/backup/make-backup.sh backup-out/kb-backup.age
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kb-backup-${{ env.BACKUP_STAMP }}
+          path: backup-out/kb-backup.age
+          retention-days: 90
+          if-no-files-found: error
+
+  prune:
+    name: 只保留最近 N 份備份(BACKUP_RETENTION_COUNT,預設 8)
+    needs: [backup]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 刪除舊 artifact 需要 actions: write;只給這個 job,它拿不到資料庫連線字串。
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: 刪除超過份數的舊備份
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: ${{ vars.BACKUP_RETENTION_COUNT || '8' }}
+        run: node scripts/backup-prune-cli.ts

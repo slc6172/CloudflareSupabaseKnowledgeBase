@@ -1,0 +1,111 @@
+{
+  // ⚠️ 公開 repo 裡的這個檔案是「無金鑰的空白範本」:下面 vars 的四個公開值(SUPABASE_URL、SUPABASE_PUBLISHABLE_KEY、OWNER_USER_ID、TURNSTILE_SITE_KEY)必須保持空字串。
+  // 真實部署請放進你自己的「私有 repo」再填值;填了值的版本絕不可提交到公開 repo。機密(TURNSTILE_SECRET_KEY 等)一律 wrangler secret put,不放這裡。
+  // wrangler.jsonc 是路由、binding、vars 的單一事實來源。
+  // 變更限額或變數的方式:改這裡 → 提交 → 打 v* 標籤部署。Dashboard 直接改的值下次部署會被覆蓋。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kb",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-08-15",
+
+  // 只用 *.workers.dev;關閉 preview URLs,避免多出一組未受保護的網址。
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // Smart Placement(依 Cloudflare 官方文件):所有 Workers 方案皆可用,部署後最多約 15 分鐘完成分析;
+  // 只影響 fetch handler,靜態資產仍就近提供。
+  "placement": { "mode": "smart" },
+
+  // 依 Cloudflare 官方文件:
+  // - not_found_handling = single-page-application 與 run_worker_first 陣列可併用;
+  //   只有符合 "/api/*" 的請求先進 Worker,其餘由靜態資產(含 SPA 回退)直接回應。
+  // - `_headers` 只套用在「靜態資產回應」,不會套用到 Worker 產生的回應,所以安全標頭必須兩處都設
+  //   (Worker 回應在 src/worker/http/security-headers.ts;靜態資產的 _headers 由建置時同一份來源產生)。
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // Workers Logs。日誌內容由應用程式自己控制(結構化 JSON,不含敏感資料)。
+  "observability": { "enabled": true },
+
+  // Durable Objects(依 Cloudflare 官方文件)在 Workers Free 與 Paid 都可用,
+  // 但 Free 只能用 SQLite 後端,以 migrations 的 new_sqlite_classes 登記類別;之後的類別異動再加新 tag。
+  // Limiter以「範圍鍵」定址(idFromName),每個範圍是獨立實例;過期的列由 DO 自己的 alarm 清除,
+  // 不佔用 Cron Trigger(免費層每個帳號只有 5 個,留給保活用)。
+  "durable_objects": { "bindings": [{ "name": "LIMITER", "class_name": "Limiter" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limiter"] }],
+
+  // 粗略的每 IP 限流:Workers Rate Limiting binding。上限在這裡設定(不是 var):每個 IP 每 60 秒 120 次。
+  // 依 Cloudflare 官方文件:period 只能 10 或 60 秒;計數是近似的(各節點本地計數、最終一致),
+  // 官方建議不要以 IP 當鍵(共用 IP 會誤傷)——這裡只是「粗略」的第一層,登入另有精確的失敗計數(Limiter)。
+  // 不用 Durable Object:免費方案 DO 每天 100,000 個請求(含 RPC 與 alarm),正常瀏覽就會燒光。
+  // 免費方案是否可用文件沒有說明:不可用時 wrangler deploy 會直接報錯(不會靜默失敗)。
+  // Workers AI(嵌入模型 @cf/baai/bge-m3,用於發布文章時為每個段落產生向量)。
+  // 依 Cloudflare 官方文件:一個 Worker 只能有一個 AI binding;使用 Workers AI「一律連到你的 Cloudflare 帳號並計費,
+  // 本機開發也一樣」,remote: false 會直接報錯、省略 remote 會出警告並連遠端——所以本機 / CI 沒有帳號憑證時,測試用假的嵌入器,不經過這個 binding。
+  "ai": { "binding": "AI" },
+  "ratelimits": [{ "name": "API_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }],
+
+  // 公開值(不是機密)。留空時 auth 端點會 fail closed 回 503 server_misconfigured,日誌會列出缺哪個變數;
+  // 由擁有者填入後打標籤部署(Dashboard 直接改的值下次部署會被覆蓋)。機密一律 wrangler secret put,不放這裡。
+  //   SUPABASE_URL                專案網址,例如 https://xxxx.supabase.co
+  //   SUPABASE_PUBLISHABLE_KEY    publishable key(sb_publishable_ 開頭);sb_secret_ 與 legacy JWT 型金鑰不得放這裡
+  //   OWNER_USER_ID               擁有者的 User UID(與 supabase/bootstrap/set-owner.sql 填入的相同)
+  //   SESSION_DEFAULT_DAYS        預設模式的登入天數(1–30)
+  //   SESSION_SHORT_MINUTES       公用電腦模式的登入分鐘數(5–240)
+  //   TURNSTILE_SITE_KEY          Turnstile 小工具的 site key(公開值)
+  //   LOGIN_TURNSTILE_AFTER_FAILURES  同一個 IP 在視窗內失敗幾次後,登入要求 Turnstile(1–20,預設 3)
+  //   LOGIN_FAILURE_WINDOW_MINUTES    失敗計數的視窗分鐘數(1–1440,預設 15)
+  //   PUBLIC_CACHE_TTL_SECONDS    匿名 GET 的邊緣快取秒數(0–3600,預設 45;0 = 停用)
+  //   QUERY_MAX_CHARS             搜尋查詢的字數上限(10–500,預設 200;資料庫另有 500 字的硬上限)
+  //   ANON_IP_EMBED_PER_MINUTE    每個 IP 每分鐘最多幾次需要呼叫 Workers AI 的搜尋(硬上限,預設 5)
+  //   ANON_EMBED_DAILY_CAP        匿名全站每日(UTC)搜尋嵌入上限(預設 800;Workers AI 免費額度 10,000 neurons / 日,
+  //                               bge-m3 約每百萬 token 1,075 neurons,所以這個值主要是防濫用,不是在省額度)
+  //   TURNSTILE_AFTER_IP_EMBEDS_PER_MINUTE  同一個 IP 每分鐘超過幾次嵌入就要求 Turnstile(預設 3;必須 ≤ ANON_IP_EMBED_PER_MINUTE)
+  //   TURNSTILE_PASS_MINUTES      Turnstile 通過後放寬軟門檻多久(1–1440,預設 10;不放寬硬上限)
+  //   QUERY_VECTOR_CACHE_TTL_SECONDS  查詢向量快取秒數(0–3600,預設 60;0 = 停用)。Cache API 在 workers.dev 上是否有效文件未說明,
+  //                               請看日誌的 query_vector_cache.hit 判斷
+  //   OWNER_EMBED_DAILY_SOFT_LIMIT  擁有者每日(UTC)寫入嵌入上限,以段數計(預設 2000);用完後發布被擋、草稿照常能存
+  //   GEMINI_MODEL                AI 問答的生成模型(Gemini 模型代碼,預設 gemini-3.5-flash-lite;撰寫時可用的有
+  //                               gemini-3.8-flash / 3.6-flash / 3.5-flash-lite。免費層每日額度數字官方文件未取得,請以 AI Studio 顯示為準)
+  //   RAG_MATCH_COUNT             AI 問答最多取幾篇文章的節錄(1–20,預設 8)
+  //   RAG_EXCERPT_MAX_CHARS       每篇節錄的字數上限(200–5000,預設 1500)
+  //   RAG_HISTORY_MAX_CHARS       多輪歷史的總字數上限(1000–100000,預設 20000)
+  //   KEEPALIVE_INTERVAL_DAYS     保活間隔(1–6 天,預設 3;Supabase 免費專案閒置一週會暫停,所以不接受 7 以上)
+  //   DB_QUOTA_MB                 容量頁的資料庫總量(MB,預設 500 = Supabase 免費方案;升級 Pro 改 8192)
+  //   STORAGE_QUOTA_MB            容量頁的 Storage 總量(MB,預設 1024 = 免費方案的 1 GB;升級 Pro 改 102400)。
+  //                               兩者只用來算百分比與警示等級:Supabase 沒有提供從資料庫讀「方案額度」的方式,方案變動時要手動改這裡
+  // 機密不在這裡,一律 `npx wrangler secret put <名稱>`:TURNSTILE_SECRET_KEY(Turnstile 的 secret)、
+  // LIMITER_SALT(IP 雜湊的鹽,至少 16 字元的隨機字串)。兩者任一缺少 → auth 端點 fail closed 回 503。
+  // GEMINI_API_KEY(Gemini 金鑰;缺少或太短 → 只有 AI 問答回 503,其他功能照常)。
+  "vars": {
+    "SUPABASE_URL": "",
+    "SUPABASE_PUBLISHABLE_KEY": "",
+    "OWNER_USER_ID": "",
+    "SESSION_DEFAULT_DAYS": "7",
+    "SESSION_SHORT_MINUTES": "30",
+    "TURNSTILE_SITE_KEY": "",
+    "LOGIN_TURNSTILE_AFTER_FAILURES": "3",
+    "LOGIN_FAILURE_WINDOW_MINUTES": "15",
+    "PUBLIC_CACHE_TTL_SECONDS": "45",
+    "QUERY_MAX_CHARS": "200",
+    "ANON_IP_EMBED_PER_MINUTE": "5",
+    "ANON_EMBED_DAILY_CAP": "800",
+    "TURNSTILE_AFTER_IP_EMBEDS_PER_MINUTE": "3",
+    "TURNSTILE_PASS_MINUTES": "10",
+    "QUERY_VECTOR_CACHE_TTL_SECONDS": "60",
+    "OWNER_EMBED_DAILY_SOFT_LIMIT": "2000",
+    "GEMINI_MODEL": "gemini-3.5-flash-lite",
+    "RAG_MATCH_COUNT": "8",
+    "RAG_EXCERPT_MAX_CHARS": "1500",
+    "RAG_HISTORY_MAX_CHARS": "20000",
+    "KEEPALIVE_INTERVAL_DAYS": "3",
+    "DB_QUOTA_MB": "500",
+    "STORAGE_QUOTA_MB": "1024"
+  },
+  // Cron Trigger:每日 03:23 UTC 跑一次保活(距離上次成功超過 KEEPALIVE_INTERVAL_DAYS 天才真的讀 Supabase)。
+  // 語法是 triggers.crons、時間為 UTC、Workers Free 每帳號 5 個、每次 cron 的 CPU 時間 10 ms(等待網路不計)。
+  "triggers": { "crons": ["23 3 * * *"] }
+}

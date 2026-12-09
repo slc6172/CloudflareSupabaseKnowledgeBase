@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # 這幾個函式庫的行為變更會直接影響安全與渲染,「版本升級」必須由人有意識地做並重跑測試,所以不自動開版本升級 PR。
+    # 但絕不能用不帶 update-types 的 ignore:GitHub 官方文件寫明,那樣連「安全更新」PR 也會一起被擋掉;
+    # update-types 只影響版本更新、不影響安全更新,所以 dompurify 等出安全修補時仍會自動開 PR(test/node/dependabot.test.ts 守住)。
+    ignore:
+      - dependency-name: marked
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: dompurify
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: pdfjs-dist
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      # Node 型別要與 .node-version(Node 22)一致:只擋大版本(例如 22 → 26),小版本與修補照常升級。
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

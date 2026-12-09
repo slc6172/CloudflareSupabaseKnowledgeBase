@@ -1,0 +1,49 @@
+name: lighthouse
+
+# Lighthouse(行動模擬)量測首頁,**只回報、不阻擋**。獨立成自己的 workflow(不放在 test.yml):
+# deploy.yml 以 workflow_call 呼叫 test.yml,放在那裡的話每次發版都要多等它(最長 15 分鐘)。
+# 這裡沒有 workflow_call、沒有標籤觸發,所以不會被發版流程帶進去;沒有任何工作 needs 它。
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # continue-on-error:失敗不讓這個 workflow 變紅。結果在這次執行的「摘要」頁與 lighthouse-report artifact。Lighthouse 的相依樹很大,放在獨立的 tools/lighthouse(自己的鎖定檔),
+  # 不進根目錄,所以正式相依的 npm audit 不受影響;為了避開 14 天內才發布的版本,鎖定檔以 npm install --before 產生。
+  lighthouse:
+    name: Lighthouse(行動模擬,只回報不阻擋)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix tools/lighthouse --ignore-scripts
+      # 只回報、不阻擋:這個工作區刻意不進正式的 npm audit(test.yml),但漏洞要看得到。
+      # 步驟自己 continue-on-error:有漏洞時留下警示,後面的量測照跑。
+      - run: npm audit --prefix tools/lighthouse
+        continue-on-error: true
+      - run: npx playwright install --with-deps chromium
+      # 與 e2e 相同:頁面 CSP 的 connect-src 在建置時決定,假 Supabase 要在這裡放行
+      - run: npm run build
+        env:
+          SUPABASE_URL: http://127.0.0.1:54321
+      - run: node scripts/lighthouse-cli.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lighthouse-report
+          path: lighthouse-report/
+          retention-days: 14
+          if-no-files-found: warn

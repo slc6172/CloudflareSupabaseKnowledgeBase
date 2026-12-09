@@ -1,0 +1,7 @@
+# 本機 `npm run dev` 用的機密。複製成 .dev.vars 後填值(.dev.vars 已被 .gitignore 擋住,不會進版控)。
+# 這裡只放「機密」;四個公開值(SUPABASE_URL 等)在 wrangler.jsonc 的 vars。
+TURNSTILE_SECRET_KEY=
+# 至少 16 字元的隨機字串,例如:openssl rand -hex 32
+LIMITER_SALT=
+# 選用:AI 問答;沒填時只有 AI 問答回 503
+GEMINI_API_KEY=

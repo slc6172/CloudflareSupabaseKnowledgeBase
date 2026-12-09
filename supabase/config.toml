@@ -1,0 +1,8 @@
+# Supabase CLI 的專案設定。這個倉庫只用它來放「需要進版控的函式設定」;資料庫、Auth、Storage 都在 Supabase 雲端,不用本機堆疊。
+project_id = "kb-cloudflare"
+
+# 孤立檔案清理。平台的 verify_jwt 必須關閉:它在新金鑰(publishable / secret key)下不能單獨認證呼叫者,
+# 函式在 handler.ts 內自己以 JWKS 驗證,並要求呼叫者是擁有者(OWNER_USER_ID)。
+# 部署時也要帶 --no-verify-jwt(見 docs/runbook-kb-maintenance.md),兩邊都關,不依賴 CLI 是否讀到這個檔案。
+[functions.kb-maintenance]
+verify_jwt = false

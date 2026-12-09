@@ -1,0 +1,8 @@
+{
+  "name": "kb-lighthouse-tools",
+  "private": true,
+  "description": "Lighthouse 量測用的獨立工作區。與根目錄分開:Lighthouse 的相依樹很大,放進根目錄會讓正式的 npm audit 與供應鏈檢查變雜;這裡的鎖定檔以 npm install --before=<14 天前> 產生。",
+  "devDependencies": {
+    "lighthouse": "13.6.0"
+  }
+}

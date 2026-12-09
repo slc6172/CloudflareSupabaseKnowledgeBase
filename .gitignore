@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.wrangler/
+wrangler.local.jsonc
+wrangler.e2e.jsonc
+eval-output/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+playwright-report/
+test-results/
+*.log
+# 備份:明文傾印與備份檔絕不進倉庫
+*.dump
+*.pgdump
+*.backup
+*.age
+lighthouse-report/

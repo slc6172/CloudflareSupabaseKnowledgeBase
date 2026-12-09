@@ -1,0 +1,8 @@
+# 換行一律 LF:遷移檔以內容雜湊鎖定(test/node/deployed-migrations.test.ts),
+# Windows 預設把文字檔轉成 CRLF 會讓雜湊對不上、測試莫名失敗。
+* text=auto eol=lf
+
+# 產生的檔案:GitHub 的差異預設摺疊、不計入語言統計
+package-lock.json linguist-generated=true
+tools/lighthouse/package-lock.json linguist-generated=true
+docs/schema-snapshot.txt linguist-generated=true

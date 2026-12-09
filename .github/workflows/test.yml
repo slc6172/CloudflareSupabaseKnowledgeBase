@@ -1,0 +1,187 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# 同一個 ref 只留最新的 PR 測試(連續推送時舊的不必跑完)。只取消 pull_request:main 與發版(deploy 以 workflow_call 重用本檔,
+# 此時 github.event_name 是 push)的測試永遠不被取消。群組名稱刻意不叫 `deploy`(那是 deploy.yml 自己的群組,同名會死結)。
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit:
+    name: 型別檢查與單元 / 整合測試
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: 已發布的遷移檔不得被修改或刪除
+        run: node scripts/migrations-cli.ts check-immutable
+      - run: npm run typecheck
+      - run: npm test
+        timeout-minutes: 10
+
+  build:
+    name: 前端建置與產物檢查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: 產物必須有 index.html 與 _headers
+        run: test -f dist/index.html && test -f dist/_headers
+
+  sql:
+    name: SQL 整合測試容器(PostgreSQL 16 + pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+
+      # pg_dump / pg_restore 必須與測試資料庫使用相同 PostgreSQL 主版本。
+      # 固定安裝 PostgreSQL 16 Client，避免新版 Client 輸出 PG16 不支援的設定。
+      - name: 加入 PostgreSQL 官方套件來源並安裝 Client 16
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age ca-certificates curl gnupg
+
+          # Ubuntu Runner 預設來源未必提供 postgresql-client-16；
+          # 加入 PostgreSQL 官方 PGDG APT repository。
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor --yes -o /etc/apt/keyrings/postgresql.gpg
+          sudo chmod 0644 /etc/apt/keyrings/postgresql.gpg
+
+          . /etc/os-release
+          echo "deb [signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+
+      - name: 確認 PostgreSQL Client 為 16
+        run: |
+          psql --version
+          pg_dump --version
+          pg_restore --version
+          pg_dump --version | grep -E ' 16\.'
+          pg_restore --version | grep -E ' 16\.'
+
+      - name: 容器可連線且 pgvector 可用
+        run: |
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c "create extension if not exists vector" \
+            -c "select extversion from pg_extension where extname = 'vector'"
+
+      - run: npm run test:sql
+        timeout-minutes: 8
+
+  deno:
+    name: Deno 測試(Edge Function)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Deno 測試會解析使用 node: 模組的測試檔，需先安裝專案的 Node 型別。
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          # 釘在實測過的確切版本(deno test 72 步驟 + deno check 通過)。不是浮動的 2.x:Deno 出新版時 CI 不該在沒改程式的情況下變紅。
+          # Dependabot 不追蹤這個欄位,升級時手動改,並先在本機以同版本跑 `deno test --permit-no-files supabase/functions` 與 `deno check`。
+          deno-version: 2.9.6
+      - run: deno test --permit-no-files supabase/functions
+      # index.ts 沒被測試引入(它直接呼叫 Deno.serve)，另外檢查型別
+      - run: deno check supabase/functions/kb-maintenance/index.ts
+
+  e2e:
+    name: Playwright 端對端(含 CSP 零違規)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # 頁面 CSP 的 connect-src 在「建置時」決定(瀏覽器直傳 Supabase Storage);e2e 的假 Supabase 要在這裡放行,
+      # 否則直傳會被 CSP 擋下。只有這一個建置步驟設它;部署用的建置沿用 wrangler.jsonc 的 vars.SUPABASE_URL
+      - run: npm run build
+        env:
+          SUPABASE_URL: http://127.0.0.1:54321
+      - run: npm run e2e
+        timeout-minutes: 15
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+
+  audit:
+    name: 相依稽核
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
